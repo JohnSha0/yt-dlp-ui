@@ -53,6 +53,14 @@ CSS = b"""
     padding: 8px 10px;
     border-bottom: 1px solid alpha(@theme_fg_color, 0.10);
 }
+paned separator {
+    min-height: 8px;
+    background-color: alpha(@theme_fg_color, 0.18);
+    border-radius: 3px;
+}
+paned separator:hover {
+    background-color: alpha(@theme_fg_color, 0.35);
+}
 """
 
 
@@ -289,6 +297,7 @@ class YtDlpWindow(Gtk.ApplicationWindow):
 
         top_scroll = Gtk.ScrolledWindow()
         top_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        top_scroll.set_min_content_height(90)
         top_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         top_scroll.add(top_box)
         vpaned.pack1(top_scroll, resize=True, shrink=True)
@@ -453,7 +462,7 @@ class YtDlpWindow(Gtk.ApplicationWindow):
 
         bottom_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         vpaned.pack2(bottom_box, resize=True, shrink=True)
-        vpaned.set_position(390)
+        vpaned.set_position(330)
 
         # Queue Header
         q_hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
@@ -470,7 +479,7 @@ class YtDlpWindow(Gtk.ApplicationWindow):
         # Queue Scrolled List
         scroll = Gtk.ScrolledWindow()
         scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        scroll.set_min_content_height(130)
+        scroll.set_min_content_height(80)
         scroll.set_vexpand(True)
         self.queue_list = Gtk.ListBox()
         self.queue_list.set_selection_mode(Gtk.SelectionMode.NONE)
