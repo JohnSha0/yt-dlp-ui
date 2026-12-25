@@ -1,0 +1,44 @@
+name: Build Standalone Windows App
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'windows/**'
+      - '.github/workflows/build-windows.yml'
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Python build deps
+        run: pip install pyinstaller pillow
+
+      - name: Download yt-dlp.exe and ffmpeg.exe
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist_bundle
+          Invoke-WebRequest -Uri "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe" -OutFile "dist_bundle\yt-dlp.exe"
+          Invoke-WebRequest -Uri "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" -OutFile "ffmpeg.zip"
+          Expand-Archive -Path "ffmpeg.zip" -DestinationPath "ffmpeg_tmp" -Force
+          $ffmpegExe = Get-ChildItem -Path "ffmpeg_tmp" -Recurse -Filter "ffmpeg.exe" | Select-Object -First 1
+          Copy-Item $ffmpegExe.FullName "dist_bundle\ffmpeg.exe"
+
+      - name: Build yt-dlp-Downloader.exe
+        shell: pwsh
+        run: |
+          pyinstaller --noconfirm --onefile --windowed --name "yt-dlp-Downloader" windows\yt_dlp_win.py
+          Copy-Item "dist\yt-dlp-Downloader.exe" "dist_bundle\yt-dlp-Downloader.exe"
+          Compress-Archive -Path "dist_bundle\*" -DestinationPath "yt-dlp-Downloader-Windows.zip"
+
+      - name: Upload Windows Standalone Zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: yt-dlp-Downloader-Windows
+          path: yt-dlp-Downloader-Windows.zip
