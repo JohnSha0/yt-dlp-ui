@@ -25,8 +25,8 @@ except ImportError:
     Image = None
     ImageTk = None
 
-APP_TITLE = "yt-dlp Downloader"
-CONFIG_DIR = Path(os.environ.get("APPDATA") or Path.home()) / "yt-dlp-ui"
+APP_TITLE = "MediaGrab"
+CONFIG_DIR = Path(os.environ.get("APPDATA") or Path.home()) / "MediaGrab"
 SETTINGS_FILE = CONFIG_DIR / "settings.json"
 DEFAULT_DOWNLOAD_DIR = str(Path.home() / "Downloads")
 

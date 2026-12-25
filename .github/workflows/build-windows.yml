@@ -5,6 +5,7 @@ on:
   push:
     paths:
       - 'windows/**'
+      - 'icon.svg'
       - '.github/workflows/build-windows.yml'
 
 permissions:
@@ -23,6 +24,23 @@ jobs:
       - name: Install Python build deps
         run: pip install pyinstaller pillow
 
+      - name: Generate MediaGrab icon.ico
+        shell: pwsh
+        run: |
+          python -c "
+          from PIL import Image, ImageDraw
+          img = Image.new('RGBA', (256, 256), (0, 0, 0, 0))
+          d = ImageDraw.Draw(img)
+          d.rounded_rectangle([0, 0, 255, 255], radius=56, fill=(20, 24, 36, 255))
+          d.ellipse([52, 44, 204, 196], fill=(255, 75, 92, 255))
+          d.rectangle([120, 80, 136, 136], fill=(255, 255, 255, 255))
+          d.polygon([(98, 122), (158, 122), (128, 152)], fill=(255, 255, 255, 255))
+          d.rectangle([88, 160, 168, 172], fill=(255, 255, 255, 255))
+          for x, h in [(72, 16), (100, 24), (128, 28), (156, 24), (184, 16)]:
+              d.rounded_rectangle([x-5, 224-h, x+5, 224], radius=4, fill=(255, 122, 61, 255))
+          img.save('icon.ico', format='ICO', sizes=[(256,256),(128,128),(64,64),(32,32),(16,16)])
+          "
+
       - name: Download yt-dlp.exe and ffmpeg.exe
         shell: pwsh
         run: |
@@ -33,10 +51,10 @@ jobs:
           $ffmpegExe = Get-ChildItem -Path "ffmpeg_tmp" -Recurse -Filter "ffmpeg.exe" | Select-Object -First 1
           Copy-Item $ffmpegExe.FullName "dist_bundle\ffmpeg.exe"
 
-      - name: Build single-file yt-dlp-Downloader.exe
+      - name: Build single-file MediaGrab.exe
         shell: pwsh
         run: |
-          pyinstaller --noconfirm --onefile --windowed --name "yt-dlp-Downloader" --add-binary "dist_bundle\yt-dlp.exe;." --add-binary "dist_bundle\ffmpeg.exe;." windows\yt_dlp_win.py
+          pyinstaller --noconfirm --onefile --windowed --icon icon.ico --name "MediaGrab" --add-binary "dist_bundle\yt-dlp.exe;." --add-binary "dist_bundle\ffmpeg.exe;." windows\yt_dlp_win.py
 
       - name: Publish GitHub Release
         env:
@@ -44,4 +62,4 @@ jobs:
         shell: pwsh
         run: |
           gh release delete v1.0 --yes 2>$null
-          gh release create v1.0 "dist\yt-dlp-Downloader.exe" --title "yt-dlp Downloader v1.0" --notes "Single-file standalone Windows executable (includes yt-dlp and ffmpeg)."
+          gh release create v1.0 "dist\MediaGrab.exe" --title "MediaGrab v1.0" --notes "Single-file standalone Windows executable (includes yt-dlp and ffmpeg)."

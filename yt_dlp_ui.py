@@ -22,8 +22,8 @@ gi.require_version("Gdk", "3.0")
 gi.require_version("GdkPixbuf", "2.0")
 from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, Pango  # noqa: E402
 
-APP_ID = "yt-dlp-ui"
-APP_TITLE = "yt-dlp Downloader"
+APP_ID = "mediagrab"
+APP_TITLE = "MediaGrab"
 CONFIG_DIR = Path.home() / ".config" / APP_ID
 SETTINGS_FILE = CONFIG_DIR / "settings.json"
 DEFAULT_DOWNLOAD_DIR = str(Path.home() / "Downloads")
@@ -1165,7 +1165,7 @@ class YtDlpWindow(Gtk.ApplicationWindow):
 
 class YtDlpApp(Gtk.Application):
     def __init__(self) -> None:
-        super().__init__(application_id="local.jo.ytdlp_ui")
+        super().__init__(application_id="local.jo.mediagrab")
 
     def do_activate(self) -> None:
         win = self.props.active_window
