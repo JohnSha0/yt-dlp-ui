@@ -30,15 +30,13 @@ jobs:
           $ffmpegExe = Get-ChildItem -Path "ffmpeg_tmp" -Recurse -Filter "ffmpeg.exe" | Select-Object -First 1
           Copy-Item $ffmpegExe.FullName "dist_bundle\ffmpeg.exe"
 
-      - name: Build yt-dlp-Downloader.exe
+      - name: Build single-file yt-dlp-Downloader.exe
         shell: pwsh
         run: |
-          pyinstaller --noconfirm --onefile --windowed --name "yt-dlp-Downloader" windows\yt_dlp_win.py
-          Copy-Item "dist\yt-dlp-Downloader.exe" "dist_bundle\yt-dlp-Downloader.exe"
-          Compress-Archive -Path "dist_bundle\*" -DestinationPath "yt-dlp-Downloader-Windows.zip"
+          pyinstaller --noconfirm --onefile --windowed --name "yt-dlp-Downloader" --add-binary "dist_bundle\yt-dlp.exe;." --add-binary "dist_bundle\ffmpeg.exe;." windows\yt_dlp_win.py
 
-      - name: Upload Windows Standalone Zip
+      - name: Upload Windows Standalone EXE
         uses: actions/upload-artifact@v4
         with:
-          name: yt-dlp-Downloader-Windows
-          path: yt-dlp-Downloader-Windows.zip
+          name: yt-dlp-Downloader-exe
+          path: dist\yt-dlp-Downloader.exe
