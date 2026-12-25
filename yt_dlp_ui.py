@@ -57,6 +57,9 @@ CSS = b"""
 
 
 def find_ytdlp() -> str:
+    local_bin = Path.home() / ".local" / "bin" / "yt-dlp"
+    if local_bin.is_file() and os.access(local_bin, os.X_OK):
+        return str(local_bin)
     return shutil.which("yt-dlp") or ""
 
 
@@ -195,7 +198,7 @@ class DownloadJob:
 class YtDlpWindow(Gtk.ApplicationWindow):
     def __init__(self, app: Gtk.Application) -> None:
         super().__init__(application=app, title=APP_TITLE)
-        self.set_default_size(760, 620)
+        self.set_default_size(780, 740)
         self.set_border_width(12)
 
         self.settings = load_settings()
@@ -274,11 +277,22 @@ class YtDlpWindow(Gtk.ApplicationWindow):
         self.info_lbl.set_ellipsize(Pango.EllipsizeMode.END)
         root.pack_start(self.info_lbl, False, False, 0)
 
+        # Resizable Paned split: Top (Options + Trim + Save to) <-> Bottom (Downloads)
+        vpaned = Gtk.Paned(orientation=Gtk.Orientation.VERTICAL)
+        vpaned.set_wide_handle(True)
+        root.pack_start(vpaned, True, True, 0)
+
+        top_scroll = Gtk.ScrolledWindow()
+        top_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        top_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        top_scroll.add(top_box)
+        vpaned.pack1(top_scroll, resize=True, shrink=True)
+
         # Format / Quality / Options Grid
         opts_frame = Gtk.Frame(label="Options")
         opts_grid = Gtk.Grid(column_spacing=12, row_spacing=8, margin=10)
         opts_frame.add(opts_grid)
-        root.pack_start(opts_frame, False, False, 0)
+        top_box.pack_start(opts_frame, False, False, 0)
 
         # Mode
         opts_grid.attach(Gtk.Label(label="Mode:", xalign=0), 0, 0, 1, 1)
@@ -368,7 +382,7 @@ class YtDlpWindow(Gtk.ApplicationWindow):
         trim_frame = Gtk.Frame(label="Trim (Optional — click Inspect to load slider & frame preview)")
         trim_outer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12, margin=10)
         trim_frame.add(trim_outer)
-        root.pack_start(trim_frame, False, False, 0)
+        top_box.pack_start(trim_frame, False, False, 0)
 
         trim_controls = Gtk.Grid(column_spacing=8, row_spacing=6)
         trim_outer.pack_start(trim_controls, True, True, 0)
@@ -430,7 +444,11 @@ class YtDlpWindow(Gtk.ApplicationWindow):
         open_dir_btn = Gtk.Button(label="Open Folder")
         open_dir_btn.connect("clicked", self._on_open_folder)
         dir_box.pack_start(open_dir_btn, False, False, 0)
-        root.pack_start(dir_box, False, False, 0)
+        top_box.pack_start(dir_box, False, False, 0)
+
+        bottom_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        vpaned.pack2(bottom_box, resize=True, shrink=True)
+        vpaned.set_position(390)
 
         # Queue Header
         q_hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
@@ -442,16 +460,17 @@ class YtDlpWindow(Gtk.ApplicationWindow):
         clear_btn = Gtk.Button(label="Clear Finished")
         clear_btn.connect("clicked", self._on_clear_finished)
         q_hdr.pack_end(clear_btn, False, False, 0)
-        root.pack_start(q_hdr, False, False, 0)
+        bottom_box.pack_start(q_hdr, False, False, 0)
 
         # Queue Scrolled List
         scroll = Gtk.ScrolledWindow()
         scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroll.set_min_content_height(130)
         scroll.set_vexpand(True)
         self.queue_list = Gtk.ListBox()
         self.queue_list.set_selection_mode(Gtk.SelectionMode.NONE)
         scroll.add(self.queue_list)
-        root.pack_start(scroll, True, True, 0)
+        bottom_box.pack_start(scroll, True, True, 0)
 
         # Log Expander
         log_exp = Gtk.Expander(label="yt-dlp Log")
@@ -479,7 +498,7 @@ class YtDlpWindow(Gtk.ApplicationWindow):
                 "Quick Start",
                 "• Paste one or more URLs (separated by spaces or newlines) and click Download.\n"
                 "• Click Inspect first to preview title, duration, estimated sizes, available languages, and load the Trim sliders.\n"
-                "• Allow Playlist: when unchecked (default), a video link with '&list=...' downloads only that single video. Check it to download the entire playlist into a subfolder.\n"
+                "• Allow Playlist: when unchecked (default), a video link with '&list=...' downloads only that single video. Check it to download the entire playlist into a subfolder. (Note: YouTube's 'youtu.be/...' Share links strip '&list=...'; copy the full browser URL for playlists.)\n"
                 "• Up to 2 downloads run at the same time; extra URLs stay queued and start automatically.",
             ),
             (
@@ -588,7 +607,7 @@ class YtDlpWindow(Gtk.ApplicationWindow):
                 "Quick Start",
                 "• Paste one or more URLs (separated by spaces or newlines) and click Download.\n"
                 "• Click Inspect first to preview title, duration, estimated sizes, available languages, and load the Trim sliders.\n"
-                "• Allow Playlist: when unchecked (default), a video link with '&list=...' downloads only that single video. Check it to download the entire playlist into a subfolder.\n"
+                "• Allow Playlist: when unchecked (default), a video link with '&list=...' downloads only that single video. Check it to download the entire playlist into a subfolder. (Note: YouTube's 'youtu.be/...' Share links strip '&list=...'; copy the full browser URL for playlists.)\n"
                 "• Up to 2 downloads run at the same time; extra URLs stay queued and start automatically.",
             ),
             (
@@ -865,7 +884,10 @@ class YtDlpWindow(Gtk.ApplicationWindow):
         ]
         try:
             res = subprocess.run(cmd, capture_output=True, timeout=12)
-            if gen != self._preview_gen or res.returncode != 0 or not res.stdout:
+            if gen != self._preview_gen:
+                return
+            if res.returncode != 0 or not res.stdout:
+                GLib.idle_add(self.frame_lbl.set_text, "Preview unavailable")
                 return
             loader = GdkPixbuf.PixbufLoader.new_with_type("png")
             loader.write(res.stdout)
@@ -874,7 +896,8 @@ class YtDlpWindow(Gtk.ApplicationWindow):
             if pixbuf is not None:
                 GLib.idle_add(self._apply_frame_pixbuf, pixbuf, sec, gen)
         except Exception:
-            pass
+            if gen == self._preview_gen:
+                GLib.idle_add(self.frame_lbl.set_text, "Preview unavailable")
 
     def _apply_frame_pixbuf(self, pixbuf: GdkPixbuf.Pixbuf, sec: float, gen: int) -> bool:
         if gen == self._preview_gen:

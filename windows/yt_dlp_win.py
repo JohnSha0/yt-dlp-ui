@@ -284,8 +284,17 @@ class YtDlpWinApp(tk.Tk):
         self.info_var = tk.StringVar(value="")
         ttk.Label(main_tab, textvariable=self.info_var, foreground="#555555").pack(fill=tk.X, pady=(0, 6))
 
+        # Resizable PanedWindow: Top (Options + Trim + Save to) <-> Bottom (Downloads)
+        paned = ttk.PanedWindow(main_tab, orient=tk.VERTICAL)
+        paned.pack(fill=tk.BOTH, expand=True)
+
+        top_pane = ttk.Frame(paned)
+        bot_pane = ttk.Frame(paned)
+        paned.add(top_pane, weight=1)
+        paned.add(bot_pane, weight=1)
+
         # Options Frame
-        opts = ttk.LabelFrame(main_tab, text="Options", padding=8)
+        opts = ttk.LabelFrame(top_pane, text="Options", padding=8)
         opts.pack(fill=tk.X, pady=(0, 8))
 
         r0 = ttk.Frame(opts)
@@ -354,7 +363,7 @@ class YtDlpWinApp(tk.Tk):
         ).pack(anchor=tk.W)
 
         # Trim Frame
-        trim_f = ttk.LabelFrame(main_tab, text="Trim (Optional — click Inspect to load slider & frame preview)", padding=8)
+        trim_f = ttk.LabelFrame(top_pane, text="Trim (Optional — click Inspect to load slider & frame preview)", padding=8)
         trim_f.pack(fill=tk.X, pady=(0, 8))
 
         trim_left = ttk.Frame(trim_f)
@@ -394,7 +403,7 @@ class YtDlpWinApp(tk.Tk):
         ttk.Label(trim_right, textvariable=self.frame_txt_var, foreground="#555555").pack()
 
         # Save Directory
-        dir_row = ttk.Frame(main_tab)
+        dir_row = ttk.Frame(top_pane)
         dir_row.pack(fill=tk.X, pady=(0, 8))
         ttk.Label(dir_row, text="Save to:").pack(side=tk.LEFT)
         self.dir_var = tk.StringVar(value=self.settings["save_dir"])
@@ -403,12 +412,12 @@ class YtDlpWinApp(tk.Tk):
         ttk.Button(dir_row, text="Open Folder", command=self._on_open_folder).pack(side=tk.LEFT)
 
         # Queue Header + Scrollable Queue
-        q_hdr = ttk.Frame(main_tab)
+        q_hdr = ttk.Frame(bot_pane)
         q_hdr.pack(fill=tk.X, pady=(0, 4))
         ttk.Label(q_hdr, text="Downloads", font=("Segoe UI", 11, "bold")).pack(side=tk.LEFT)
         ttk.Button(q_hdr, text="Clear Finished", command=self._on_clear_finished).pack(side=tk.RIGHT)
 
-        q_wrap = ttk.Frame(main_tab)
+        q_wrap = ttk.Frame(bot_pane)
         q_wrap.pack(fill=tk.BOTH, expand=True)
         self.q_canvas = tk.Canvas(q_wrap, highlightthickness=0)
         q_scroll = ttk.Scrollbar(q_wrap, orient=tk.VERTICAL, command=self.q_canvas.yview)
@@ -429,7 +438,7 @@ class YtDlpWinApp(tk.Tk):
                 "Quick Start",
                 "• Paste one or more URLs (separated by spaces or newlines) and click Download.\n"
                 "• Click Inspect first to preview title, duration, estimated sizes, available languages, and load the Trim sliders.\n"
-                "• Allow Playlist: when unchecked (default), a video link with '&list=...' downloads only that single video. Check it to download the entire playlist into a subfolder.\n"
+                "• Allow Playlist: when unchecked (default), a video link with '&list=...' downloads only that single video. Check it to download the entire playlist into a subfolder. (Note: YouTube's 'youtu.be/...' Share links strip '&list=...'; copy the full browser URL for playlists.)\n"
                 "• Up to 2 downloads run at the same time; extra URLs stay queued and start automatically.",
             ),
             (
