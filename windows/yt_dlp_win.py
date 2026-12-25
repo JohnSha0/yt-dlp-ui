@@ -39,7 +39,7 @@ NO_WINDOW = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
 
 def find_bundled_or_path(name: str) -> str:
     exe = f"{name}.exe" if sys.platform == "win32" and not name.endswith(".exe") else name
-    candidates = []
+    candidates = [CONFIG_DIR / "bin" / exe]
     if getattr(sys, "frozen", False):
         candidates.append(Path(sys.executable).resolve().parent / exe)
         meipass = getattr(sys, "_MEIPASS", None)
@@ -262,9 +262,12 @@ class YtDlpWinApp(tk.Tk):
         hdr = ttk.Frame(main_tab)
         hdr.pack(fill=tk.X, pady=(0, 6))
         ttk.Label(hdr, text=APP_TITLE, font=("Segoe UI", 13, "bold")).pack(side=tk.LEFT)
+        self.update_btn = ttk.Button(hdr, text="Update yt-dlp", command=self._on_update_ytdlp)
+        self.update_btn.pack(side=tk.RIGHT, padx=(8, 0))
         status_txt = "yt-dlp ready" if self.ytdlp_bin else "yt-dlp NOT found"
         status_fg = "#1e8449" if self.ytdlp_bin else "#c0392b"
-        tk.Label(hdr, text=status_txt, fg=status_fg, font=("Segoe UI", 9, "bold")).pack(side=tk.RIGHT)
+        self.status_lbl = tk.Label(hdr, text=status_txt, fg=status_fg, font=("Segoe UI", 9, "bold"))
+        self.status_lbl.pack(side=tk.RIGHT)
 
         # URL Row
         url_row = ttk.Frame(main_tab)
@@ -525,6 +528,46 @@ class YtDlpWinApp(tk.Tk):
             }
         )
         save_settings(self.settings)
+
+    def _on_update_ytdlp(self) -> None:
+        self.update_btn.state(["disabled"])
+        self.info_var.set("Updating yt-dlp.exe…")
+
+        def _worker() -> None:
+            bin_dir = CONFIG_DIR / "bin"
+            target = bin_dir / ("yt-dlp.exe" if sys.platform == "win32" else "yt-dlp")
+            try:
+                if target.is_file():
+                    res = subprocess.run([str(target), "-U"], capture_output=True, text=True, timeout=60, creationflags=NO_WINDOW)
+                    out = (res.stdout or res.stderr or "").strip()
+                    msg = out.splitlines()[-1] if out else f"Exited with code {res.returncode}"
+                    ok = res.returncode == 0
+                else:
+                    bin_dir.mkdir(parents=True, exist_ok=True)
+                    import urllib.request
+
+                    dl_name = "yt-dlp.exe" if sys.platform == "win32" else "yt-dlp"
+                    urllib.request.urlretrieve(f"https://github.com/yt-dlp/yt-dlp/releases/latest/download/{dl_name}", str(target))
+                    if sys.platform != "win32":
+                        os.chmod(target, 0o755)
+                    ver = subprocess.run([str(target), "--version"], capture_output=True, text=True, timeout=10, creationflags=NO_WINDOW)
+                    msg = f"Updated yt-dlp ({ver.stdout.strip()})"
+                    ok = True
+                if ok:
+                    self.ytdlp_bin = str(target)
+
+                def _done() -> None:
+                    self.update_btn.state(["!disabled"])
+                    self.info_var.set(msg)
+                    if ok:
+                        self.status_lbl.configure(text="yt-dlp ready", fg="#1e8449")
+
+                self.after(0, _done)
+            except Exception as exc:
+                self.after(0, self.info_var.set, f"Update error: {exc}")
+                self.after(0, lambda: self.update_btn.state(["!disabled"]))
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     def _on_paste(self) -> None:
         try:

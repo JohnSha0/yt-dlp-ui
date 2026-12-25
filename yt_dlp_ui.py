@@ -241,6 +241,11 @@ class YtDlpWindow(Gtk.ApplicationWindow):
         title_lbl.set_xalign(0)
         hdr.pack_start(title_lbl, True, True, 0)
 
+        self.update_btn = Gtk.Button(label="Update yt-dlp")
+        self.update_btn.set_tooltip_text("Update ~/.local/bin/yt-dlp to latest release")
+        self.update_btn.connect("clicked", self._on_update_ytdlp)
+        hdr.pack_end(self.update_btn, False, False, 0)
+
         ver_text = "yt-dlp ready" if self.ytdlp_bin else "yt-dlp NOT found"
         self.bin_lbl = Gtk.Label(label=ver_text)
         self.bin_lbl.get_style_context().add_class("status-ok" if self.ytdlp_bin else "status-err")
@@ -679,6 +684,49 @@ class YtDlpWindow(Gtk.ApplicationWindow):
             return False
 
         GLib.idle_add(_do)
+
+    def _on_update_ytdlp(self, _w: Gtk.Widget) -> None:
+        self.update_btn.set_sensitive(False)
+        self.info_lbl.set_text("Updating yt-dlp…")
+
+        def _worker() -> None:
+            local_bin = Path.home() / ".local" / "bin" / "yt-dlp"
+            try:
+                if local_bin.is_file() and os.access(local_bin, os.W_OK):
+                    res = subprocess.run([str(local_bin), "-U"], capture_output=True, text=True, timeout=60)
+                    out = (res.stdout or res.stderr or "").strip()
+                    last_line = out.splitlines()[-1] if out else f"Exited with code {res.returncode}"
+                    ok = res.returncode == 0
+                else:
+                    local_bin.parent.mkdir(parents=True, exist_ok=True)
+                    import urllib.request
+
+                    url = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp"
+                    urllib.request.urlretrieve(url, str(local_bin))
+                    os.chmod(local_bin, 0o755)
+                    ver = subprocess.run([str(local_bin), "--version"], capture_output=True, text=True, timeout=10)
+                    last_line = f"Installed latest yt-dlp ({ver.stdout.strip()}) to ~/.local/bin/yt-dlp"
+                    ok = True
+
+                if ok:
+                    self.ytdlp_bin = str(local_bin)
+
+                def _done() -> bool:
+                    self.update_btn.set_sensitive(True)
+                    self.info_lbl.set_text(last_line)
+                    if ok:
+                        self.bin_lbl.set_text("yt-dlp ready")
+                        ctx = self.bin_lbl.get_style_context()
+                        ctx.remove_class("status-err")
+                        ctx.add_class("status-ok")
+                    return False
+
+                GLib.idle_add(_done)
+            except Exception as exc:
+                GLib.idle_add(self.info_lbl.set_text, f"Update error: {exc}")
+                GLib.idle_add(self.update_btn.set_sensitive, True)
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     def _on_paste(self, _w: Gtk.Widget) -> None:
         cb = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
