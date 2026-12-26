@@ -49,17 +49,19 @@ jobs:
           Invoke-WebRequest -Uri "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" -OutFile "ffmpeg.zip"
           Expand-Archive -Path "ffmpeg.zip" -DestinationPath "ffmpeg_tmp" -Force
           $ffmpegExe = Get-ChildItem -Path "ffmpeg_tmp" -Recurse -Filter "ffmpeg.exe" | Select-Object -First 1
+          $ffprobeExe = Get-ChildItem -Path "ffmpeg_tmp" -Recurse -Filter "ffprobe.exe" | Select-Object -First 1
           Copy-Item $ffmpegExe.FullName "dist_bundle\ffmpeg.exe"
+          Copy-Item $ffprobeExe.FullName "dist_bundle\ffprobe.exe"
 
       - name: Build single-file MediaGrab.exe
         shell: pwsh
         run: |
-          pyinstaller --noconfirm --onefile --windowed --icon icon.ico --name "MediaGrab" --add-binary "dist_bundle\yt-dlp.exe;." --add-binary "dist_bundle\ffmpeg.exe;." windows\yt_dlp_win.py
+          pyinstaller --noconfirm --onefile --windowed --icon icon.ico --name "MediaGrab" --add-binary "dist_bundle\yt-dlp.exe;." --add-binary "dist_bundle\ffmpeg.exe;." --add-binary "dist_bundle\ffprobe.exe;." windows\yt_dlp_win.py
 
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: pwsh
         run: |
-          gh release delete v1.0 --yes 2>$null
-          gh release create v1.0 "dist\MediaGrab.exe" --title "MediaGrab v1.0" --notes "Single-file standalone Windows executable (includes yt-dlp and ffmpeg)."
+          gh release delete v1.1 --yes 2>$null
+          gh release create v1.1 "dist\MediaGrab.exe" --title "MediaGrab v1.1" --notes "Single-file standalone Windows executable (includes yt-dlp, ffmpeg, ffprobe, and the new Video Compressor tab). v1.0 remains available separately without Compress."
