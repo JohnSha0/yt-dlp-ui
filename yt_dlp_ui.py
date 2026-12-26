@@ -240,6 +240,7 @@ class YtDlpWindow(Gtk.ApplicationWindow):
 
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin=10)
         notebook.append_page(root, Gtk.Label(label="Downloader"))
+        notebook.append_page(self._build_compress_tab(), Gtk.Label(label="Compress"))
         notebook.append_page(self._build_help_tab(), Gtk.Label(label="Help"))
 
         # Header
@@ -499,6 +500,451 @@ class YtDlpWindow(Gtk.ApplicationWindow):
         root.pack_start(log_exp, False, False, 0)
 
         self._sync_mode_sensitivity()
+
+    def _build_compress_tab(self) -> Gtk.Widget:
+        self._comp_proc: Optional[subprocess.Popen[str]] = None
+        self._comp_cancelled = False
+        self._comp_meta: dict[str, float | int | str] = {}
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin=12)
+
+        # Header
+        hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        title_lbl = Gtk.Label(label="Video Compressor")
+        title_lbl.get_style_context().add_class("main-header")
+        title_lbl.set_xalign(0)
+        hdr.pack_start(title_lbl, True, True, 0)
+
+        ffmpeg_path = shutil.which("ffmpeg") or ""
+        vaapi_ok = os.path.exists("/dev/dri/renderD128")
+        hw_text = "ffmpeg + Intel VA-API ready" if (ffmpeg_path and vaapi_ok) else ("ffmpeg ready" if ffmpeg_path else "ffmpeg NOT found")
+        hw_lbl = Gtk.Label(label=hw_text)
+        hw_lbl.get_style_context().add_class("status-ok" if ffmpeg_path else "status-err")
+        hdr.pack_end(hw_lbl, False, False, 0)
+        box.pack_start(hdr, False, False, 0)
+
+        # Input file row
+        in_frame = Gtk.Frame(label="Source Video")
+        in_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin=10)
+        in_frame.add(in_box)
+
+        file_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.comp_file_btn = Gtk.FileChooserButton(
+            title="Select Video File", action=Gtk.FileChooserAction.OPEN
+        )
+        vfilt = Gtk.FileFilter()
+        vfilt.set_name("Video files")
+        for pat in ("*.mp4", "*.mkv", "*.mov", "*.avi", "*.webm", "*.m4v", "*.flv", "*.ts"):
+            vfilt.add_pattern(pat)
+            vfilt.add_pattern(pat.upper())
+        self.comp_file_btn.add_filter(vfilt)
+        all_filt = Gtk.FileFilter()
+        all_filt.set_name("All files")
+        all_filt.add_pattern("*")
+        self.comp_file_btn.add_filter(all_filt)
+        self.comp_file_btn.connect("file-set", self._on_comp_file_selected)
+        file_row.pack_start(self.comp_file_btn, True, True, 0)
+        in_box.pack_start(file_row, False, False, 0)
+
+        self.comp_src_lbl = Gtk.Label(label="Pick a video to inspect resolution, duration, bitrate, and suggested settings.")
+        self.comp_src_lbl.get_style_context().add_class("muted")
+        self.comp_src_lbl.set_xalign(0)
+        self.comp_src_lbl.set_ellipsize(Pango.EllipsizeMode.END)
+        in_box.pack_start(self.comp_src_lbl, False, False, 0)
+        box.pack_start(in_frame, False, False, 0)
+
+        # Compression Options
+        opt_frame = Gtk.Frame(label="Compression Settings")
+        grid = Gtk.Grid(column_spacing=12, row_spacing=8, margin=10)
+        opt_frame.add(grid)
+
+        # Row 0: Encoder Preset
+        grid.attach(Gtk.Label(label="Encoder:", xalign=0), 0, 0, 1, 1)
+        self.comp_preset_combo = Gtk.ComboBoxText()
+        if vaapi_ok:
+            self.comp_preset_combo.append("vaapi", "Fast (Hardware H.264 VA-API)")
+        self.comp_preset_combo.append("x264_fast", "Balanced (Software H.264 Fast)")
+        self.comp_preset_combo.append("x264_med", "Quality (Software H.264 Medium)")
+        self.comp_preset_combo.append("x265_fast", "Smallest (Software H.265 / HEVC)")
+        self.comp_preset_combo.set_active(0)
+        self.comp_preset_combo.connect("changed", lambda _w: self._update_comp_estimate())
+        grid.attach(self.comp_preset_combo, 1, 0, 2, 1)
+
+        # Row 1: Resolution
+        grid.attach(Gtk.Label(label="Resolution:", xalign=0), 0, 1, 1, 1)
+        self.comp_res_combo = Gtk.ComboBoxText()
+        for rid, rlbl in [
+            ("orig", "Original"),
+            ("1080", "1080p (1920x1080 max)"),
+            ("720", "720p (1280x720 max)"),
+            ("480", "480p (854x480 max)"),
+            ("360", "360p (640x360 max)"),
+        ]:
+            self.comp_res_combo.append(rid, rlbl)
+        self.comp_res_combo.set_active(0)
+        self.comp_res_combo.connect("changed", self._on_comp_res_changed)
+        grid.attach(self.comp_res_combo, 1, 1, 2, 1)
+
+        # Row 2: Rate Control Mode
+        grid.attach(Gtk.Label(label="Control Mode:", xalign=0), 0, 2, 1, 1)
+        self.comp_mode_combo = Gtk.ComboBoxText()
+        self.comp_mode_combo.append("bitrate", "Target Bitrate (predictable size)")
+        self.comp_mode_combo.append("crf", "Constant Quality (CRF / QP)")
+        self.comp_mode_combo.set_active(0)
+        self.comp_mode_combo.connect("changed", self._on_comp_mode_changed)
+        grid.attach(self.comp_mode_combo, 1, 2, 2, 1)
+
+        # Row 3: Bitrate + Suggested button
+        grid.attach(Gtk.Label(label="Video Bitrate (kbps):", xalign=0), 0, 3, 1, 1)
+        self.comp_bitrate_spin = Gtk.SpinButton.new_with_range(150, 50000, 100)
+        self.comp_bitrate_spin.set_value(1400)
+        self.comp_bitrate_spin.connect("value-changed", lambda _w: self._update_comp_estimate())
+        grid.attach(self.comp_bitrate_spin, 1, 3, 1, 1)
+
+        self.comp_suggest_btn = Gtk.Button(label="Use Suggested")
+        self.comp_suggest_btn.connect("clicked", lambda _w: self._apply_suggested_bitrate())
+        grid.attach(self.comp_suggest_btn, 2, 3, 1, 1)
+
+        # Row 4: CRF / QP
+        grid.attach(Gtk.Label(label="Quality (CRF / QP):", xalign=0), 0, 4, 1, 1)
+        self.comp_crf_spin = Gtk.SpinButton.new_with_range(16, 36, 1)
+        self.comp_crf_spin.set_value(24)
+        self.comp_crf_spin.set_sensitive(False)
+        self.comp_crf_spin.connect("value-changed", lambda _w: self._update_comp_estimate())
+        grid.attach(self.comp_crf_spin, 1, 4, 1, 1)
+
+        crf_hint = Gtk.Label(label="Lower = sharper & larger (23–26 typical)")
+        crf_hint.get_style_context().add_class("muted")
+        crf_hint.set_xalign(0)
+        grid.attach(crf_hint, 2, 4, 1, 1)
+
+        # Row 5: Audio
+        grid.attach(Gtk.Label(label="Audio:", xalign=0), 0, 5, 1, 1)
+        self.comp_audio_combo = Gtk.ComboBoxText()
+        self.comp_audio_combo.append("128", "AAC 128 kbps (Standard)")
+        self.comp_audio_combo.append("96", "AAC 96 kbps (Smaller)")
+        self.comp_audio_combo.append("copy", "Copy Original Audio")
+        self.comp_audio_combo.set_active(0)
+        self.comp_audio_combo.connect("changed", lambda _w: self._update_comp_estimate())
+        grid.attach(self.comp_audio_combo, 1, 5, 2, 1)
+
+        box.pack_start(opt_frame, False, False, 0)
+
+        # Output path + Estimate
+        out_frame = Gtk.Frame(label="Output & Estimate")
+        out_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=10)
+        out_frame.add(out_box)
+
+        out_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self.comp_out_entry = Gtk.Entry()
+        self.comp_out_entry.set_placeholder_text("Output .mp4 path…")
+        out_row.pack_start(self.comp_out_entry, True, True, 0)
+
+        browse_out = Gtk.Button(label="Save As…")
+        browse_out.connect("clicked", self._on_comp_browse_out)
+        out_row.pack_start(browse_out, False, False, 0)
+        out_box.pack_start(out_row, False, False, 0)
+
+        self.comp_est_lbl = Gtk.Label(label="Estimated final size: —")
+        self.comp_est_lbl.set_xalign(0)
+        out_box.pack_start(self.comp_est_lbl, False, False, 0)
+        box.pack_start(out_frame, False, False, 0)
+
+        # Action & Progress
+        act_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.comp_start_btn = Gtk.Button(label="Compress Video")
+        self.comp_start_btn.get_style_context().add_class("suggested-action")
+        self.comp_start_btn.set_sensitive(bool(ffmpeg_path))
+        self.comp_start_btn.connect("clicked", self._on_comp_start)
+        act_row.pack_start(self.comp_start_btn, False, False, 0)
+
+        self.comp_cancel_btn = Gtk.Button(label="Cancel")
+        self.comp_cancel_btn.set_sensitive(False)
+        self.comp_cancel_btn.connect("clicked", self._on_comp_cancel)
+        act_row.pack_start(self.comp_cancel_btn, False, False, 0)
+
+        self.comp_status_lbl = Gtk.Label(label="Ready")
+        self.comp_status_lbl.get_style_context().add_class("muted")
+        self.comp_status_lbl.set_xalign(0)
+        self.comp_status_lbl.set_ellipsize(Pango.EllipsizeMode.END)
+        act_row.pack_start(self.comp_status_lbl, True, True, 0)
+        box.pack_start(act_row, False, False, 0)
+
+        self.comp_progress = Gtk.ProgressBar()
+        self.comp_progress.set_show_text(True)
+        self.comp_progress.set_text("0%")
+        box.pack_start(self.comp_progress, False, False, 0)
+
+        return box
+
+    def _on_comp_file_selected(self, btn: Gtk.FileChooserButton) -> None:
+        path = btn.get_filename()
+        if not path or not os.path.isfile(path):
+            return
+        p = Path(path)
+        self.comp_out_entry.set_text(str(p.with_name(f"{p.stem}_compressed.mp4")))
+        self.comp_src_lbl.set_text("Inspecting video with ffprobe…")
+        threading.Thread(target=self._probe_video_worker, args=(path,), daemon=True).start()
+
+    def _probe_video_worker(self, path: str) -> None:
+        ffprobe = shutil.which("ffprobe") or "ffprobe"
+        meta: dict[str, float | int | str] = {"size": os.path.getsize(path)}
+        try:
+            res = subprocess.run(
+                [ffprobe, "-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", path],
+                capture_output=True, text=True, timeout=15,
+            )
+            if res.returncode == 0 and res.stdout.strip():
+                data = json.loads(res.stdout)
+                fmt = data.get("format") or {}
+                meta["duration"] = float(fmt.get("duration") or 0.0)
+                meta["bitrate"] = int(float(fmt.get("bit_rate") or 0))
+                for st in data.get("streams") or []:
+                    if st.get("codec_type") == "video":
+                        meta["width"] = int(st.get("width") or 0)
+                        meta["height"] = int(st.get("height") or 0)
+                        meta["vcodec"] = st.get("codec_name") or ""
+                        break
+        except Exception:
+            pass
+        GLib.idle_add(self._on_probe_done, meta)
+
+    def _on_probe_done(self, meta: dict[str, float | int | str]) -> None:
+        self._comp_meta = meta
+        dur = float(meta.get("duration") or 0.0)
+        w = int(meta.get("width") or 0)
+        h = int(meta.get("height") or 0)
+        br_kbps = int(meta.get("bitrate") or 0) // 1000
+        sz = format_bytes(float(meta.get("size") or 0))
+        vcodec = str(meta.get("vcodec") or "unknown")
+        self.comp_src_lbl.set_text(
+            f"{w}x{h} • {vcodec} • {format_seconds(dur)} • {br_kbps} kbps • {sz}"
+        )
+        self._apply_suggested_bitrate()
+
+    def _suggested_bitrate_kbps(self) -> int:
+        res_id = self.comp_res_combo.get_active_id() or "orig"
+        src_h = int(self._comp_meta.get("height") or 720)
+        target_h = src_h if res_id == "orig" else min(src_h or int(res_id), int(res_id))
+        if target_h >= 1080:
+            base = 2400
+        elif target_h >= 720:
+            base = 1200
+        elif target_h >= 480:
+            base = 700
+        else:
+            base = 450
+        src_br = int(self._comp_meta.get("bitrate") or 0) // 1000
+        if src_br > 0:
+            base = min(base, max(300, int(src_br * 0.55)))
+        if self.comp_preset_combo.get_active_id() == "x265_fast":
+            base = max(250, int(base * 0.72))
+        return base
+
+    def _apply_suggested_bitrate(self) -> None:
+        self.comp_bitrate_spin.set_value(self._suggested_bitrate_kbps())
+        self._update_comp_estimate()
+
+    def _on_comp_res_changed(self, _w: Gtk.Widget) -> None:
+        self._apply_suggested_bitrate()
+
+    def _on_comp_mode_changed(self, _w: Gtk.Widget) -> None:
+        is_br = (self.comp_mode_combo.get_active_id() or "bitrate") == "bitrate"
+        self.comp_bitrate_spin.set_sensitive(is_br)
+        self.comp_suggest_btn.set_sensitive(is_br)
+        self.comp_crf_spin.set_sensitive(not is_br)
+        self._update_comp_estimate()
+
+    def _update_comp_estimate(self) -> None:
+        dur = float(self._comp_meta.get("duration") or 0.0)
+        src_sz = float(self._comp_meta.get("size") or 0.0)
+        if dur <= 0:
+            self.comp_est_lbl.set_text("Estimated final size: select a video to calculate")
+            return
+        audio_id = self.comp_audio_combo.get_active_id() or "128"
+        audio_kbps = 128 if audio_id == "copy" else int(audio_id)
+        mode = self.comp_mode_combo.get_active_id() or "bitrate"
+        if mode == "bitrate":
+            v_kbps = int(self.comp_bitrate_spin.get_value())
+            est_bytes = ((v_kbps + audio_kbps) * 1000.0 / 8.0) * dur
+            pct = max(0.0, (1.0 - est_bytes / src_sz) * 100.0) if src_sz > 0 else 0.0
+            self.comp_est_lbl.set_text(
+                f"Estimated final size: ~{format_bytes(est_bytes)} ({pct:.0f}% smaller • suggested {self._suggested_bitrate_kbps()} kbps)"
+            )
+        else:
+            crf = int(self.comp_crf_spin.get_value())
+            # Rough heuristic relative to CRF 23
+            factor = 0.55 * (0.88 ** (crf - 23))
+            if self.comp_preset_combo.get_active_id() == "x265_fast":
+                factor *= 0.72
+            est_bytes = max(src_sz * min(0.95, max(0.08, factor)), 1024.0)
+            self.comp_est_lbl.set_text(
+                f"Estimated final size (CRF {crf}): ~{format_bytes(est_bytes)} (exact size varies with motion)"
+            )
+
+    def _on_comp_browse_out(self, _w: Gtk.Widget) -> None:
+        dlg = Gtk.FileChooserDialog(
+            title="Save Compressed Video",
+            parent=self,
+            action=Gtk.FileChooserAction.SAVE,
+        )
+        dlg.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, Gtk.STOCK_SAVE, Gtk.ResponseType.OK)
+        dlg.set_do_overwrite_confirmation(True)
+        cur = self.comp_out_entry.get_text().strip()
+        if cur:
+            dlg.set_current_name(os.path.basename(cur))
+            if os.path.isdir(os.path.dirname(cur)):
+                dlg.set_current_folder(os.path.dirname(cur))
+        if dlg.run() == Gtk.ResponseType.OK:
+            self.comp_out_entry.set_text(dlg.get_filename())
+        dlg.destroy()
+
+    def _on_comp_start(self, _w: Gtk.Widget) -> None:
+        in_path = self.comp_file_btn.get_filename() or ""
+        out_path = self.comp_out_entry.get_text().strip()
+        if not in_path or not os.path.isfile(in_path):
+            self.comp_status_lbl.set_text("Select a source video first.")
+            return
+        if not out_path:
+            self.comp_status_lbl.set_text("Specify an output path.")
+            return
+        if os.path.abspath(in_path) == os.path.abspath(out_path):
+            self.comp_status_lbl.set_text("Output path must differ from input file.")
+            return
+
+        preset_id = self.comp_preset_combo.get_active_id() or "x264_fast"
+        res_id = self.comp_res_combo.get_active_id() or "orig"
+        mode = self.comp_mode_combo.get_active_id() or "bitrate"
+        v_kbps = int(self.comp_bitrate_spin.get_value())
+        crf = int(self.comp_crf_spin.get_value())
+        audio_id = self.comp_audio_combo.get_active_id() or "128"
+
+        cmd = ["ffmpeg", "-y", "-hide_banner", "-progress", "pipe:1", "-nostats"]
+        vf_parts: list[str] = []
+        if res_id != "orig":
+            vf_parts.append(f"scale=-2:{res_id}")
+
+        if preset_id == "vaapi":
+            cmd += ["-vaapi_device", "/dev/dri/renderD128", "-i", in_path]
+            vf_parts.extend(["format=nv12", "hwupload"])
+            cmd += ["-vf", ",".join(vf_parts), "-c:v", "h264_vaapi"]
+            if mode == "bitrate":
+                cmd += ["-b:v", f"{v_kbps}k", "-maxrate", f"{int(v_kbps * 1.25)}k", "-bufsize", f"{v_kbps * 2}k"]
+            else:
+                cmd += ["-qp", str(crf)]
+        else:
+            cmd += ["-i", in_path]
+            if vf_parts:
+                cmd += ["-vf", ",".join(vf_parts)]
+            if preset_id == "x265_fast":
+                cmd += ["-c:v", "libx265", "-preset", "fast", "-tag:v", "hvc1"]
+            elif preset_id == "x264_med":
+                cmd += ["-c:v", "libx264", "-preset", "medium"]
+            else:
+                cmd += ["-c:v", "libx264", "-preset", "fast"]
+            if mode == "bitrate":
+                cmd += ["-b:v", f"{v_kbps}k", "-maxrate", f"{int(v_kbps * 1.25)}k", "-bufsize", f"{v_kbps * 2}k"]
+            else:
+                cmd += ["-crf", str(crf)]
+
+        if audio_id == "copy":
+            cmd += ["-c:a", "copy"]
+        else:
+            cmd += ["-c:a", "aac", "-b:a", f"{audio_id}k"]
+        cmd += ["-movflags", "+faststart", out_path]
+
+        self._comp_cancelled = False
+        self.comp_start_btn.set_sensitive(False)
+        self.comp_cancel_btn.set_sensitive(True)
+        self.comp_progress.set_fraction(0.0)
+        self.comp_progress.set_text("Starting…")
+        self.comp_status_lbl.set_text("Compressing…")
+        dur = float(self._comp_meta.get("duration") or 0.0)
+        src_sz = float(self._comp_meta.get("size") or 0.0)
+        threading.Thread(
+            target=self._run_compress_worker, args=(cmd, out_path, dur, src_sz), daemon=True
+        ).start()
+
+    def _on_comp_cancel(self, _w: Gtk.Widget) -> None:
+        self._comp_cancelled = True
+        if self._comp_proc and self._comp_proc.poll() is None:
+            try:
+                self._comp_proc.terminate()
+            except OSError:
+                pass
+
+    def _run_compress_worker(self, cmd: list[str], out_path: str, dur: float, src_sz: float) -> None:
+        try:
+            proc = subprocess.Popen(
+                cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1
+            )
+            self._comp_proc = proc
+        except Exception as exc:
+            GLib.idle_add(self._on_comp_finished, -1, out_path, src_sz, str(exc))
+            return
+
+        out_time_s = 0.0
+        speed_txt = ""
+        last_line = ""
+        assert proc.stdout is not None
+        for raw in proc.stdout:
+            line = raw.strip()
+            if not line:
+                continue
+            if line.startswith("out_time_ms="):
+                try:
+                    out_time_s = int(line.split("=", 1)[1]) / 1_000_000.0
+                except ValueError:
+                    pass
+            elif line.startswith("speed="):
+                speed_txt = line.split("=", 1)[1].strip()
+                if dur > 0:
+                    frac = min(1.0, max(0.0, out_time_s / dur))
+                    eta_str = ""
+                    try:
+                        spd = float(speed_txt.rstrip("x"))
+                        if spd > 0:
+                            eta_str = f" • ETA {format_seconds((dur - out_time_s) / spd)}"
+                    except ValueError:
+                        pass
+                    GLib.idle_add(
+                        self._on_comp_progress,
+                        frac,
+                        f"{frac * 100:.1f}% • {speed_txt}{eta_str}",
+                    )
+            elif not line.startswith(("frame=", "fps=", "stream_", "bitrate=", "total_size=", "out_time=", "dup_frames=", "drop_frames=", "progress=")):
+                last_line = line
+
+        rc = proc.wait()
+        self._comp_proc = None
+        GLib.idle_add(self._on_comp_finished, rc, out_path, src_sz, last_line)
+
+    def _on_comp_progress(self, frac: float, text: str) -> None:
+        self.comp_progress.set_fraction(frac)
+        self.comp_progress.set_text(text)
+
+    def _on_comp_finished(self, rc: int, out_path: str, src_sz: float, last_line: str) -> None:
+        self.comp_start_btn.set_sensitive(True)
+        self.comp_cancel_btn.set_sensitive(False)
+        if self._comp_cancelled:
+            self.comp_progress.set_fraction(0.0)
+            self.comp_progress.set_text("Cancelled")
+            self.comp_status_lbl.set_text("Cancelled")
+            if os.path.isfile(out_path):
+                try:
+                    os.remove(out_path)
+                except OSError:
+                    pass
+        elif rc == 0 and os.path.isfile(out_path):
+            out_sz = float(os.path.getsize(out_path))
+            saved = max(0.0, (1.0 - out_sz / src_sz) * 100.0) if src_sz > 0 else 0.0
+            self.comp_progress.set_fraction(1.0)
+            self.comp_progress.set_text("100% • Done")
+            self.comp_status_lbl.set_text(
+                f"Done: {format_bytes(src_sz)} → {format_bytes(out_sz)} ({saved:.0f}% smaller)"
+            )
+        else:
+            self.comp_status_lbl.set_text(f"Error: {last_line[:70] or f'Exit code {rc}'}")
 
     def _build_help_tab(self) -> Gtk.Widget:
         scroll = Gtk.ScrolledWindow()
@@ -1233,6 +1679,11 @@ class YtDlpWindow(Gtk.ApplicationWindow):
 
     def _on_delete(self, _w: Gtk.Widget, _ev: Gdk.Event) -> bool:
         self._closing = True
+        if getattr(self, "_comp_proc", None) and self._comp_proc.poll() is None:
+            try:
+                self._comp_proc.terminate()
+            except OSError:
+                pass
         for job in self.jobs.values():
             if job.proc and job.proc.poll() is None:
                 try:
