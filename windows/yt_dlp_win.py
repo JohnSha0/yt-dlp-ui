@@ -254,8 +254,10 @@ class YtDlpWinApp(tk.Tk):
         nb.pack(fill=tk.BOTH, expand=True, padx=8, pady=8)
 
         main_tab = ttk.Frame(nb, padding=10)
+        compress_tab = ttk.Frame(nb, padding=10)
         help_tab = ttk.Frame(nb, padding=10)
         nb.add(main_tab, text="Downloader")
+        nb.add(compress_tab, text="Compress")
         nb.add(help_tab, text="Help")
 
         # Header
@@ -433,7 +435,359 @@ class YtDlpWinApp(tk.Tk):
         q_scroll.pack(side=tk.RIGHT, fill=tk.Y)
 
         # Help Tab
+        self._build_compress_tab(compress_tab)
         self._build_help_tab(help_tab)
+
+    def _build_compress_tab(self, parent: ttk.Frame) -> None:
+        self._comp_proc: Optional[subprocess.Popen[str]] = None
+        self._comp_cancelled = False
+        self._comp_meta: dict[str, float | int | str] = {}
+        self.ffmpeg_bin = find_bundled_or_path("ffmpeg")
+        self.ffprobe_bin = find_bundled_or_path("ffprobe")
+
+        hdr = ttk.Frame(parent)
+        hdr.pack(fill=tk.X, pady=(0, 6))
+        ttk.Label(hdr, text="Video Compressor", font=("Segoe UI", 12, "bold")).pack(side=tk.LEFT)
+        ff_txt = "ffmpeg ready" if self.ffmpeg_bin else "ffmpeg NOT found"
+        ff_fg = "#1e8449" if self.ffmpeg_bin else "#c0392b"
+        tk.Label(hdr, text=ff_txt, fg=ff_fg, font=("Segoe UI", 9, "bold")).pack(side=tk.RIGHT)
+
+        # Source file
+        in_frm = ttk.LabelFrame(parent, text="Source Video", padding=8)
+        in_frm.pack(fill=tk.X, pady=(0, 6))
+        in_row = ttk.Frame(in_frm)
+        in_row.pack(fill=tk.X)
+        self.comp_in_var = tk.StringVar()
+        ttk.Entry(in_row, textvariable=self.comp_in_var).pack(side=tk.LEFT, fill=tk.X, expand=True)
+        ttk.Button(in_row, text="Browse…", command=self._on_comp_browse_in).pack(side=tk.LEFT, padx=(6, 0))
+        self.comp_src_var = tk.StringVar(value="Pick a video to inspect resolution, duration, bitrate, and suggested settings.")
+        ttk.Label(in_frm, textvariable=self.comp_src_var, foreground="#555").pack(anchor=tk.W, pady=(4, 0))
+
+        # Options
+        opt_frm = ttk.LabelFrame(parent, text="Compression Settings", padding=8)
+        opt_frm.pack(fill=tk.X, pady=(0, 6))
+        opt_frm.columnconfigure(1, weight=1)
+
+        ttk.Label(opt_frm, text="Encoder:").grid(row=0, column=0, sticky=tk.W, pady=3, padx=(0, 8))
+        self._comp_presets = [
+            ("x264_veryfast", "Fastest (H.264 VeryFast)"),
+            ("x264_fast", "Balanced (H.264 Fast)"),
+            ("x264_med", "Quality (H.264 Medium)"),
+            ("x265_fast", "Smallest (H.265 / HEVC Fast)"),
+        ]
+        self.comp_preset_cb = ttk.Combobox(opt_frm, state="readonly", values=[x[1] for x in self._comp_presets])
+        self.comp_preset_cb.current(0)
+        self.comp_preset_cb.bind("<<ComboboxSelected>>", lambda _e: self._update_comp_estimate())
+        self.comp_preset_cb.grid(row=0, column=1, columnspan=2, sticky=tk.EW, pady=3)
+
+        ttk.Label(opt_frm, text="Resolution:").grid(row=1, column=0, sticky=tk.W, pady=3, padx=(0, 8))
+        self._comp_res_list = [
+            ("orig", "Original"),
+            ("1080", "1080p (1920x1080 max)"),
+            ("720", "720p (1280x720 max)"),
+            ("480", "480p (854x480 max)"),
+            ("360", "360p (640x360 max)"),
+        ]
+        self.comp_res_cb = ttk.Combobox(opt_frm, state="readonly", values=[x[1] for x in self._comp_res_list])
+        self.comp_res_cb.current(0)
+        self.comp_res_cb.bind("<<ComboboxSelected>>", lambda _e: self._apply_suggested_bitrate())
+        self.comp_res_cb.grid(row=1, column=1, columnspan=2, sticky=tk.EW, pady=3)
+
+        ttk.Label(opt_frm, text="Control Mode:").grid(row=2, column=0, sticky=tk.W, pady=3, padx=(0, 8))
+        self._comp_modes = [
+            ("bitrate", "Target Bitrate (predictable size)"),
+            ("crf", "Constant Quality (CRF)"),
+        ]
+        self.comp_mode_cb = ttk.Combobox(opt_frm, state="readonly", values=[x[1] for x in self._comp_modes])
+        self.comp_mode_cb.current(0)
+        self.comp_mode_cb.bind("<<ComboboxSelected>>", lambda _e: self._on_comp_mode_changed())
+        self.comp_mode_cb.grid(row=2, column=1, columnspan=2, sticky=tk.EW, pady=3)
+
+        ttk.Label(opt_frm, text="Video Bitrate (kbps):").grid(row=3, column=0, sticky=tk.W, pady=3, padx=(0, 8))
+        self.comp_br_var = tk.IntVar(value=1400)
+        self.comp_br_spin = ttk.Spinbox(opt_frm, from_=150, to=50000, increment=100, textvariable=self.comp_br_var, command=self._update_comp_estimate)
+        self.comp_br_spin.bind("<KeyRelease>", lambda _e: self._update_comp_estimate())
+        self.comp_br_spin.grid(row=3, column=1, sticky=tk.EW, pady=3)
+        self.comp_suggest_btn = ttk.Button(opt_frm, text="Use Suggested", command=self._apply_suggested_bitrate)
+        self.comp_suggest_btn.grid(row=3, column=2, padx=(6, 0), pady=3)
+
+        ttk.Label(opt_frm, text="Quality (CRF):").grid(row=4, column=0, sticky=tk.W, pady=3, padx=(0, 8))
+        self.comp_crf_var = tk.IntVar(value=24)
+        self.comp_crf_spin = ttk.Spinbox(opt_frm, from_=16, to=36, increment=1, textvariable=self.comp_crf_var, state="disabled", command=self._update_comp_estimate)
+        self.comp_crf_spin.grid(row=4, column=1, sticky=tk.EW, pady=3)
+        ttk.Label(opt_frm, text="Lower = sharper & larger", foreground="#555").grid(row=4, column=2, sticky=tk.W, padx=(6, 0))
+
+        ttk.Label(opt_frm, text="Audio:").grid(row=5, column=0, sticky=tk.W, pady=3, padx=(0, 8))
+        self._comp_audios = [("128", "AAC 128 kbps"), ("96", "AAC 96 kbps"), ("copy", "Copy Original")]
+        self.comp_audio_cb = ttk.Combobox(opt_frm, state="readonly", values=[x[1] for x in self._comp_audios])
+        self.comp_audio_cb.current(0)
+        self.comp_audio_cb.bind("<<ComboboxSelected>>", lambda _e: self._update_comp_estimate())
+        self.comp_audio_cb.grid(row=5, column=1, columnspan=2, sticky=tk.EW, pady=3)
+
+        # Output & Estimate
+        out_frm = ttk.LabelFrame(parent, text="Output & Estimate", padding=8)
+        out_frm.pack(fill=tk.X, pady=(0, 6))
+        out_row = ttk.Frame(out_frm)
+        out_row.pack(fill=tk.X)
+        self.comp_out_var = tk.StringVar()
+        ttk.Entry(out_row, textvariable=self.comp_out_var).pack(side=tk.LEFT, fill=tk.X, expand=True)
+        ttk.Button(out_row, text="Save As…", command=self._on_comp_browse_out).pack(side=tk.LEFT, padx=(6, 0))
+        self.comp_est_var = tk.StringVar(value="Estimated final size: —")
+        ttk.Label(out_frm, textvariable=self.comp_est_var).pack(anchor=tk.W, pady=(4, 0))
+
+        # Action & Progress
+        act_row = ttk.Frame(parent)
+        act_row.pack(fill=tk.X, pady=(0, 6))
+        self.comp_start_btn = ttk.Button(act_row, text="Compress Video", command=self._on_comp_start)
+        if not self.ffmpeg_bin:
+            self.comp_start_btn.config(state="disabled")
+        self.comp_start_btn.pack(side=tk.LEFT)
+        self.comp_cancel_btn = ttk.Button(act_row, text="Cancel", command=self._on_comp_cancel, state="disabled")
+        self.comp_cancel_btn.pack(side=tk.LEFT, padx=(6, 8))
+        self.comp_status_var = tk.StringVar(value="Ready")
+        ttk.Label(act_row, textvariable=self.comp_status_var, foreground="#555").pack(side=tk.LEFT, fill=tk.X, expand=True)
+
+        self.comp_prog = ttk.Progressbar(parent, mode="determinate", maximum=100)
+        self.comp_prog.pack(fill=tk.X)
+
+    def _on_comp_browse_in(self) -> None:
+        path = filedialog.askopenfilename(
+            title="Select Video File",
+            filetypes=[("Video files", "*.mp4 *.mkv *.mov *.avi *.webm *.m4v *.flv *.ts"), ("All files", "*.*")],
+        )
+        if not path or not os.path.isfile(path):
+            return
+        self.comp_in_var.set(path)
+        p = Path(path)
+        self.comp_out_var.set(str(p.with_name(f"{p.stem}_compressed.mp4")))
+        self.comp_src_var.set("Inspecting video…")
+        threading.Thread(target=self._probe_video_worker, args=(path,), daemon=True).start()
+
+    def _probe_video_worker(self, path: str) -> None:
+        meta: dict[str, float | int | str] = {"size": os.path.getsize(path)}
+        kw = {"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32" else {}
+        try:
+            if self.ffprobe_bin:
+                res = subprocess.run(
+                    [self.ffprobe_bin, "-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", path],
+                    capture_output=True, text=True, timeout=15, **kw,
+                )
+                if res.returncode == 0 and res.stdout.strip():
+                    data = json.loads(res.stdout)
+                    fmt = data.get("format") or {}
+                    meta["duration"] = float(fmt.get("duration") or 0.0)
+                    meta["bitrate"] = int(float(fmt.get("bit_rate") or 0))
+                    for st in data.get("streams") or []:
+                        if st.get("codec_type") == "video":
+                            meta["width"] = int(st.get("width") or 0)
+                            meta["height"] = int(st.get("height") or 0)
+                            meta["vcodec"] = st.get("codec_name") or ""
+                            break
+            elif self.ffmpeg_bin:
+                res = subprocess.run([self.ffmpeg_bin, "-i", path], capture_output=True, text=True, timeout=15, **kw)
+                txt = res.stderr or ""
+                m_dur = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", txt)
+                if m_dur:
+                    meta["duration"] = int(m_dur.group(1)) * 3600 + int(m_dur.group(2)) * 60 + float(m_dur.group(3))
+                m_br = re.search(r"bitrate:\s*(\d+)\s*kb/s", txt)
+                if m_br:
+                    meta["bitrate"] = int(m_br.group(1)) * 1000
+                m_res = re.search(r"Video:\s*([^\s,]+).*?(\d{2,5})x(\d{2,5})", txt)
+                if m_res:
+                    meta["vcodec"] = m_res.group(1)
+                    meta["width"] = int(m_res.group(2))
+                    meta["height"] = int(m_res.group(3))
+        except Exception:
+            pass
+        self.after(0, self._on_probe_done, meta)
+
+    def _on_probe_done(self, meta: dict[str, float | int | str]) -> None:
+        self._comp_meta = meta
+        dur = float(meta.get("duration") or 0.0)
+        w = int(meta.get("width") or 0)
+        h = int(meta.get("height") or 0)
+        br_kbps = int(meta.get("bitrate") or 0) // 1000
+        sz = format_bytes(float(meta.get("size") or 0))
+        vcodec = str(meta.get("vcodec") or "unknown")
+        self.comp_src_var.set(f"{w}x{h} • {vcodec} • {format_seconds(dur)} • {br_kbps} kbps • {sz}")
+        self._apply_suggested_bitrate()
+
+    def _suggested_bitrate_kbps(self) -> int:
+        res_id = self._get_combo_id(self.comp_res_cb, self._comp_res_list)
+        src_h = int(self._comp_meta.get("height") or 720)
+        target_h = src_h if res_id == "orig" else min(src_h or int(res_id), int(res_id))
+        base = 2400 if target_h >= 1080 else (1200 if target_h >= 720 else (700 if target_h >= 480 else 450))
+        src_br = int(self._comp_meta.get("bitrate") or 0) // 1000
+        if src_br > 0:
+            base = min(base, max(300, int(src_br * 0.55)))
+        if self._get_combo_id(self.comp_preset_cb, self._comp_presets) == "x265_fast":
+            base = max(250, int(base * 0.72))
+        return base
+
+    def _apply_suggested_bitrate(self) -> None:
+        self.comp_br_var.set(self._suggested_bitrate_kbps())
+        self._update_comp_estimate()
+
+    def _on_comp_mode_changed(self) -> None:
+        is_br = self._get_combo_id(self.comp_mode_cb, self._comp_modes) == "bitrate"
+        self.comp_br_spin.config(state="normal" if is_br else "disabled")
+        self.comp_suggest_btn.config(state="normal" if is_br else "disabled")
+        self.comp_crf_spin.config(state="disabled" if is_br else "normal")
+        self._update_comp_estimate()
+
+    def _update_comp_estimate(self) -> None:
+        dur = float(self._comp_meta.get("duration") or 0.0)
+        src_sz = float(self._comp_meta.get("size") or 0.0)
+        if dur <= 0:
+            self.comp_est_var.set("Estimated final size: select a video to calculate")
+            return
+        aud_id = self._get_combo_id(self.comp_audio_cb, self._comp_audios)
+        aud_kbps = 128 if aud_id == "copy" else int(aud_id)
+        mode = self._get_combo_id(self.comp_mode_cb, self._comp_modes)
+        if mode == "bitrate":
+            try:
+                v_kbps = int(self.comp_br_var.get())
+            except Exception:
+                return
+            est_bytes = ((v_kbps + aud_kbps) * 1000.0 / 8.0) * dur
+            pct = max(0.0, (1.0 - est_bytes / src_sz) * 100.0) if src_sz > 0 else 0.0
+            self.comp_est_var.set(f"Estimated final size: ~{format_bytes(est_bytes)} ({pct:.0f}% smaller • suggested {self._suggested_bitrate_kbps()} kbps)")
+        else:
+            crf = int(self.comp_crf_var.get())
+            factor = 0.55 * (0.88 ** (crf - 23))
+            if self._get_combo_id(self.comp_preset_cb, self._comp_presets) == "x265_fast":
+                factor *= 0.72
+            est_bytes = max(src_sz * min(0.95, max(0.08, factor)), 1024.0)
+            self.comp_est_var.set(f"Estimated final size (CRF {crf}): ~{format_bytes(est_bytes)} (exact size varies with motion)")
+
+    def _on_comp_browse_out(self) -> None:
+        cur = self.comp_out_var.get().strip()
+        path = filedialog.asksaveasfilename(
+            title="Save Compressed Video",
+            defaultextension=".mp4",
+            initialdir=os.path.dirname(cur) if cur and os.path.isdir(os.path.dirname(cur)) else None,
+            initialfile=os.path.basename(cur) if cur else "compressed.mp4",
+            filetypes=[("MP4 Video", "*.mp4"), ("All files", "*.*")],
+        )
+        if path:
+            self.comp_out_var.set(path)
+
+    def _on_comp_start(self) -> None:
+        in_path = self.comp_in_var.get().strip()
+        out_path = self.comp_out_var.get().strip()
+        if not in_path or not os.path.isfile(in_path):
+            self.comp_status_var.set("Select a source video first.")
+            return
+        if not out_path:
+            self.comp_status_var.set("Specify an output path.")
+            return
+        if os.path.abspath(in_path) == os.path.abspath(out_path):
+            self.comp_status_var.set("Output path must differ from input file.")
+            return
+
+        preset_id = self._get_combo_id(self.comp_preset_cb, self._comp_presets)
+        res_id = self._get_combo_id(self.comp_res_cb, self._comp_res_list)
+        mode = self._get_combo_id(self.comp_mode_cb, self._comp_modes)
+        v_kbps = int(self.comp_br_var.get())
+        crf = int(self.comp_crf_var.get())
+        aud_id = self._get_combo_id(self.comp_audio_cb, self._comp_audios)
+
+        cmd = [self.ffmpeg_bin, "-y", "-hide_banner", "-progress", "pipe:1", "-nostats", "-i", in_path]
+        if res_id != "orig":
+            cmd += ["-vf", f"scale=-2:{res_id}"]
+        if preset_id == "x265_fast":
+            cmd += ["-c:v", "libx265", "-preset", "fast", "-tag:v", "hvc1"]
+        elif preset_id == "x264_med":
+            cmd += ["-c:v", "libx264", "-preset", "medium"]
+        elif preset_id == "x264_fast":
+            cmd += ["-c:v", "libx264", "-preset", "fast"]
+        else:
+            cmd += ["-c:v", "libx264", "-preset", "veryfast"]
+        if mode == "bitrate":
+            cmd += ["-b:v", f"{v_kbps}k", "-maxrate", f"{int(v_kbps * 1.25)}k", "-bufsize", f"{v_kbps * 2}k"]
+        else:
+            cmd += ["-crf", str(crf)]
+        cmd += ["-c:a", "copy"] if aud_id == "copy" else ["-c:a", "aac", "-b:a", f"{aud_id}k"]
+        cmd += ["-movflags", "+faststart", out_path]
+
+        self._comp_cancelled = False
+        self.comp_start_btn.config(state="disabled")
+        self.comp_cancel_btn.config(state="normal")
+        self.comp_prog["value"] = 0
+        self.comp_status_var.set("Compressing…")
+        dur = float(self._comp_meta.get("duration") or 0.0)
+        src_sz = float(self._comp_meta.get("size") or 0.0)
+        threading.Thread(target=self._run_compress_worker, args=(cmd, out_path, dur, src_sz), daemon=True).start()
+
+    def _on_comp_cancel(self) -> None:
+        self._comp_cancelled = True
+        if self._comp_proc and self._comp_proc.poll() is None:
+            try:
+                self._comp_proc.terminate()
+            except OSError:
+                pass
+
+    def _run_compress_worker(self, cmd: list[str], out_path: str, dur: float, src_sz: float) -> None:
+        kw = {"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32" else {}
+        try:
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1, **kw)
+            self._comp_proc = proc
+        except Exception as exc:
+            self.after(0, self._on_comp_finished, -1, out_path, src_sz, str(exc))
+            return
+
+        out_time_s = 0.0
+        last_line = ""
+        assert proc.stdout is not None
+        for raw in proc.stdout:
+            line = raw.strip()
+            if not line:
+                continue
+            if line.startswith("out_time_ms="):
+                try:
+                    out_time_s = int(line.split("=", 1)[1]) / 1_000_000.0
+                except ValueError:
+                    pass
+            elif line.startswith("speed="):
+                speed_txt = line.split("=", 1)[1].strip()
+                if dur > 0:
+                    pct = min(100.0, max(0.0, (out_time_s / dur) * 100.0))
+                    eta_str = ""
+                    try:
+                        spd = float(speed_txt.rstrip("x"))
+                        if spd > 0:
+                            eta_str = f" • ETA {format_seconds((dur - out_time_s) / spd)}"
+                    except ValueError:
+                        pass
+                    self.after(0, self._on_comp_progress, pct, f"{pct:.1f}% • {speed_txt}{eta_str}")
+            elif not line.startswith(("frame=", "fps=", "stream_", "bitrate=", "total_size=", "out_time=", "dup_frames=", "drop_frames=", "progress=")):
+                last_line = line
+        rc = proc.wait()
+        self._comp_proc = None
+        self.after(0, self._on_comp_finished, rc, out_path, src_sz, last_line)
+
+    def _on_comp_progress(self, pct: float, status: str) -> None:
+        self.comp_prog["value"] = pct
+        self.comp_status_var.set(status)
+
+    def _on_comp_finished(self, rc: int, out_path: str, src_sz: float, last_line: str) -> None:
+        self.comp_start_btn.config(state="normal")
+        self.comp_cancel_btn.config(state="disabled")
+        if self._comp_cancelled:
+            self.comp_prog["value"] = 0
+            self.comp_status_var.set("Cancelled")
+            if os.path.isfile(out_path):
+                try:
+                    os.remove(out_path)
+                except OSError:
+                    pass
+        elif rc == 0 and os.path.isfile(out_path):
+            out_sz = float(os.path.getsize(out_path))
+            saved = max(0.0, (1.0 - out_sz / src_sz) * 100.0) if src_sz > 0 else 0.0
+            self.comp_prog["value"] = 100
+            self.comp_status_var.set(f"Done: {format_bytes(src_sz)} → {format_bytes(out_sz)} ({saved:.0f}% smaller)")
+        else:
+            self.comp_status_var.set(f"Error: {last_line[:60] or f'Exit {rc}'}")
 
     def _build_help_tab(self, parent: ttk.Frame) -> None:
         sections = [
@@ -993,6 +1347,11 @@ class YtDlpWinApp(tk.Tk):
 
     def _on_close(self) -> None:
         self._closing = True
+        if getattr(self, "_comp_proc", None) and self._comp_proc.poll() is None:
+            try:
+                self._comp_proc.terminate()
+            except OSError:
+                pass
         for job in self.jobs.values():
             if job.proc and job.proc.poll() is None:
                 try:
